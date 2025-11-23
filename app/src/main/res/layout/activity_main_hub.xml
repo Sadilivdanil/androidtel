@@ -26,10 +26,10 @@
         android:backgroundTint="#2196F3" />
 
     <Button
-        android:id="@+id/btnGoToPlayer"
+        android:id="@+id/musicPlayerButton"
         android:layout_width="match_parent"
         android:layout_height="60dp"
-        android:text="Player"
+        android:text="Медиаплеер"
         android:textSize="18sp"
         android:layout_margin="8dp"
         android:backgroundTint="#2196F3" />

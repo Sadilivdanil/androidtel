@@ -14,12 +14,10 @@ class MainActivity : AppCompatActivity() {
             val intent = Intent(this, CalculatorActivity::class.java)
             startActivity(intent)
         }
-
-        findViewById<Button>(R.id.btnGoToPlayer).setOnClickListener {
-            val intent = Intent(this, MainActivity::class.java)
+        val musicPlayerButton = findViewById<Button>(R.id.musicPlayerButton)
+        musicPlayerButton.setOnClickListener {
+            val intent = Intent(this, MusicPlayerActivity::class.java)
             startActivity(intent)
         }
-
-
     }
 }
