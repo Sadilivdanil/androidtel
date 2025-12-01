@@ -14,9 +14,16 @@ class MainActivity : AppCompatActivity() {
             val intent = Intent(this, CalculatorActivity::class.java)
             startActivity(intent)
         }
+
         val musicPlayerButton = findViewById<Button>(R.id.musicPlayerButton)
         musicPlayerButton.setOnClickListener {
             val intent = Intent(this, MusicPlayerActivity::class.java)
+            startActivity(intent)
+        }
+
+        val gpsButton = findViewById<Button>(R.id.btnOpenGps)
+        gpsButton.setOnClickListener {
+            val intent = Intent(this, LocationTrackerActivity::class.java)
             startActivity(intent)
         }
     }
