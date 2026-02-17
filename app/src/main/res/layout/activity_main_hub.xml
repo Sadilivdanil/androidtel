@@ -43,4 +43,13 @@
         android:layout_margin="8dp"
         android:backgroundTint="#2196F3" />
 
+    <Button
+        android:id="@+id/btnOpenSocket"
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:text="GPS Трекер"
+        android:textSize="18sp"
+        android:layout_margin="8dp"
+        android:backgroundTint="#2196F3" />
+
 </LinearLayout>
