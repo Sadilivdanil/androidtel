@@ -2,124 +2,63 @@ package com.example.android
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
-import android.provider.Settings
-import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
-import org.json.JSONObject
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.*
+import org.zeromq.ZMQ
+import java.util.concurrent.Executors
 
-class LocationTrackerActivity : LocationListener, AppCompatActivity() {
+class LocationTrackerActivity : AppCompatActivity() {
 
-    private val TAG: String = "LOCATION_TRACKER"
-    private val DATA_FILE_NAME = "gps_data.json"
-
-    companion object {
-        private const val LOCATION_PERMISSION_CODE = 200
-    }
-
-    private lateinit var locManager: LocationManager
     private lateinit var latText: TextView
     private lateinit var lonText: TextView
     private lateinit var altText: TextView
-    private lateinit var timeText: TextView
-    private lateinit var getLocButton: Button
+    private lateinit var btnLocation: Button
+    private lateinit var locationManager: LocationManager
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val serverAddress = "172.30.207.236"
+    private val serverPort = 5555
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_gps)
 
-        locManager = this.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         latText = findViewById(R.id.tvLatitude)
         lonText = findViewById(R.id.tvLongitude)
         altText = findViewById(R.id.tvAltitude)
-        timeText = findViewById(R.id.tvTime)
-        getLocButton = findViewById(R.id.btnGetLocation)
+        btnLocation = findViewById(R.id.btnGetLocation)
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
-        getLocButton.setOnClickListener {
-            getCurrentLocation()
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        getCurrentLocation()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        locManager.removeUpdates(this)
-    }
-
-    private fun getCurrentLocation() {
-        if (checkPermissions()) {
-            if (isGPSEnabled()) {
-
-                if (ActivityCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.ACCESS_FINE_LOCATION
-                    ) != PackageManager.PERMISSION_GRANTED && ActivityCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.ACCESS_COARSE_LOCATION
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    askForPermissions()
-                    return
-                }
-
-                locManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5000L, 10f, this)
-                locManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 10f, this)
-
-                val gpsLocation = locManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                val networkLocation = locManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                val currentLocation = when {
-                    gpsLocation == null -> networkLocation
-                    networkLocation == null -> gpsLocation
-                    gpsLocation.time > networkLocation.time -> gpsLocation
-                    else -> networkLocation
-                }
-
-                if (currentLocation != null) {
-                    onLocationChanged(currentLocation)
-                } else {
-                    Toast.makeText(this, "Идет поиск GPS сигнала", Toast.LENGTH_SHORT).show()
-                }
-
+        btnLocation.setOnClickListener {
+            if (checkPermission()) {
+                getLocation()
             } else {
-                Toast.makeText(applicationContext, "Включите GPS в настройках", Toast.LENGTH_SHORT).show()
-                val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
-                startActivity(intent)
+                requestPermission()
             }
-        } else {
-            askForPermissions()
         }
     }
 
-    private fun askForPermissions() {
+    private fun checkPermission(): Boolean {
+        return ActivityCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestPermission() {
         ActivityCompat.requestPermissions(
             this,
-            arrayOf(
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ),
-            LOCATION_PERMISSION_CODE
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION),
+            100
         )
-    }
-
-    private fun checkPermissions(): Boolean {
-        return ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
-                ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     }
 
     override fun onRequestPermissionsResult(
@@ -128,56 +67,76 @@ class LocationTrackerActivity : LocationListener, AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == LOCATION_PERMISSION_CODE) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                getCurrentLocation()
-            } else {
-                Toast.makeText(applicationContext, "Разрешения не предоставлены", Toast.LENGTH_LONG).show()
-            }
+        if (requestCode == 100 && grantResults.isNotEmpty()
+            && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            getLocation()
         }
     }
 
-    private fun isGPSEnabled(): Boolean {
-        return locManager.isProviderEnabled(LocationManager.GPS_PROVIDER) || locManager.isProviderEnabled(
-            LocationManager.NETWORK_PROVIDER
-        )
+    private fun getLocation() {
+        try {
+            val locationListener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    updateUI(location)
+                    sendToServer(location)
+                    locationManager.removeUpdates(this)
+                }
+
+                override fun onStatusChanged(provider: String, status: Int, extras: Bundle) {}
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+            }
+
+            locationManager.requestSingleUpdate(
+                LocationManager.GPS_PROVIDER,
+                locationListener,
+                mainLooper
+            )
+
+            Toast.makeText(this, "Поиск GPS...", Toast.LENGTH_SHORT).show()
+
+        } catch (e: SecurityException) {
+            Toast.makeText(this, "Ошибка доступа", Toast.LENGTH_SHORT).show()
+        }
     }
 
-    override fun onLocationChanged(location: Location) {
-        Log.d(TAG, "New location: Lat=${location.latitude}")
-
-        val dateFormat = SimpleDateFormat("HH:mm:ss dd.MM.yyyy", Locale.getDefault())
-        val currentTime = dateFormat.format(Date(location.time))
-
+    private fun updateUI(location: Location) {
         latText.text = "Широта: ${location.latitude}"
         lonText.text = "Долгота: ${location.longitude}"
-        altText.text = "Высота: ${String.format("%.2f м", location.altitude)}"
-        timeText.text = "Время: $currentTime"
-
-        saveToJsonFile(location)
+        altText.text = "Высота: ${location.altitude} м"
     }
 
-    override fun onProviderEnabled(provider: String) {}
-    override fun onProviderDisabled(provider: String) {}
+    private fun sendToServer(location: Location) {
+        executor.submit {
+            try {
+                val context = ZMQ.context(1)
+                val socket = context.socket(ZMQ.REQ)
+                socket.connect("tcp://$serverAddress:$serverPort")
 
-    private fun saveToJsonFile(location: Location) {
-        try {
-            val jsonData = JSONObject().apply {
-                put("time", location.time)
-                put("date", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.getDefault()).format(Date(location.time)))
-                put("lat", location.latitude)
-                put("lon", location.longitude)
-                put("alt", location.altitude)
+                val data = "${location.latitude} ${location.longitude} ${location.altitude}"
+                socket.send(data.toByteArray(), 0)
+                socket.recv(0)
+
+                socket.close()
+                context.term()
+
+                runOnUiThread {
+                    Toast.makeText(this@LocationTrackerActivity,
+                        "Данные отправлены", Toast.LENGTH_SHORT).show()
+                }
+
+            } catch (e: Exception) {
+                e.printStackTrace()
+                runOnUiThread {
+                    Toast.makeText(this@LocationTrackerActivity,
+                        "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
             }
-
-            val jsonString = jsonData.toString() + "\n"
-
-            val dataFile = File(filesDir, DATA_FILE_NAME)
-
-            dataFile.appendText(jsonString)
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Ошибка записи", e)
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        executor.shutdownNow()
     }
 }
