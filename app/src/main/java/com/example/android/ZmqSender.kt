@@ -1,5 +1,6 @@
 package com.example.android
 
+import android.util.Log
 import org.zeromq.ZMQ
 import java.util.concurrent.Executors
 
@@ -9,36 +10,35 @@ class ZmqSender(
 ) {
     private val executor = Executors.newSingleThreadExecutor()
     private var socket: ZMQ.Socket? = null
+    private var context: ZMQ.Context? = null
+    private val TAG = "ZmqSender"
 
     fun start() {
         executor.submit {
             try {
-                val context = ZMQ.context(1)
-                socket = context.socket(ZMQ.REQ)
+                context = ZMQ.context(1)
+                socket = context!!.socket(ZMQ.REQ)
                 socket!!.connect("tcp://$serverAddress:$serverPort")
-
-                while (true) {
-                    Thread.sleep(100)
-                }
+                Log.d(TAG, "Connected to $serverAddress:$serverPort")
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e(TAG, "Connection error: ${e.message}")
             }
         }
     }
 
-    fun sendLocation(lat: Double, lon: Double, alt: Double) {
+    fun sendData(data: String) {
         executor.submit {
             try {
-                // Отправляем просто строку с числами
-                val data = "$lat $lon $alt"
+                Log.d(TAG, "SENDING: $data")
                 socket?.send(data.toByteArray(), 0)
                 socket?.recv(0)
-            } catch (e: Exception) { }
+            } catch (e: Exception) {
+                Log.e(TAG, "Send error: ${e.message}")
+            }
         }
     }
 
     fun stop() {
-        socket?.close()
         executor.shutdownNow()
     }
 }

@@ -1,64 +1,112 @@
 package com.example.android
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
-import org.zeromq.ZMQ
-import java.util.concurrent.Executors
+import androidx.localbroadcastmanager.content.LocalBroadcastManager
 
 class LocationTrackerActivity : AppCompatActivity() {
 
-    private lateinit var latText: TextView
-    private lateinit var lonText: TextView
-    private lateinit var altText: TextView
-    private lateinit var btnLocation: Button
-    private lateinit var locationManager: LocationManager
+    private lateinit var tvLatitude: TextView
+    private lateinit var tvLongitude: TextView
+    private lateinit var tvAltitude: TextView
+    private lateinit var tvCellInfo: TextView
+    private lateinit var tvStatus: TextView
+    private lateinit var btnStart: Button
+    private lateinit var btnStop: Button
 
-    private val executor = Executors.newSingleThreadExecutor()
-    private val serverAddress = "172.30.207.236"
-    private val serverPort = 5555
+    private val PERMISSION_REQUEST_CODE = 100
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                "LOCATION_UPDATE" -> {
+                    val lat = intent.getDoubleExtra("latitude", 0.0)
+                    val lon = intent.getDoubleExtra("longitude", 0.0)
+                    val alt = intent.getDoubleExtra("altitude", 0.0)
+                    val cell = intent.getStringExtra("cellInfo") ?: ""
+
+                    tvLatitude.text = "Широта: $lat"
+                    tvLongitude.text = "Долгота: $lon"
+                    tvAltitude.text = "Высота: $alt м"
+                    tvCellInfo.text = "Сеть: $cell"
+                }
+                "SERVICE_MESSAGE" -> {
+                    val msg = intent.getStringExtra("message") ?: ""
+                    tvStatus.text = "Статус: $msg"
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_gps)
 
-        latText = findViewById(R.id.tvLatitude)
-        lonText = findViewById(R.id.tvLongitude)
-        altText = findViewById(R.id.tvAltitude)
-        btnLocation = findViewById(R.id.btnGetLocation)
-        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        initViews()
+        registerReceivers()
+        setupClickListeners()
+    }
 
-        btnLocation.setOnClickListener {
-            if (checkPermission()) {
-                getLocation()
-            } else {
-                requestPermission()
-            }
+    private fun initViews() {
+        tvLatitude = findViewById(R.id.tvLatitude)
+        tvLongitude = findViewById(R.id.tvLongitude)
+        tvAltitude = findViewById(R.id.tvAltitude)
+        tvCellInfo = findViewById(R.id.tvCellInfo)
+        tvStatus = findViewById(R.id.tvStatus)
+        btnStart = findViewById(R.id.btnStartService)
+        btnStop = findViewById(R.id.btnStopService)
+    }
+
+    private fun registerReceivers() {
+        LocalBroadcastManager.getInstance(this).registerReceiver(
+            receiver, IntentFilter("LOCATION_UPDATE")
+        )
+        LocalBroadcastManager.getInstance(this).registerReceiver(
+            receiver, IntentFilter("SERVICE_MESSAGE")
+        )
+    }
+
+    private fun setupClickListeners() {
+        btnStart.setOnClickListener {
+            checkPermissionsAndStart()
+        }
+
+        btnStop.setOnClickListener {
+            stopService()
         }
     }
 
-    private fun checkPermission(): Boolean {
-        return ActivityCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-    }
+    private fun checkPermissionsAndStart() {
+        val permissions = mutableListOf<String>()
 
-    private fun requestPermission() {
-        ActivityCompat.requestPermissions(
-            this,
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION),
-            100
-        )
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            permissions.add(Manifest.permission.READ_PHONE_STATE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                permissions.add(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+            }
+        }
+
+        if (permissions.isNotEmpty()) {
+            requestPermissions(permissions.toTypedArray(), PERMISSION_REQUEST_CODE)
+        } else {
+            startService()
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -67,76 +115,37 @@ class LocationTrackerActivity : AppCompatActivity() {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 100 && grantResults.isNotEmpty()
-            && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            getLocation()
-        }
-    }
-
-    private fun getLocation() {
-        try {
-            val locationListener = object : LocationListener {
-                override fun onLocationChanged(location: Location) {
-                    updateUI(location)
-                    sendToServer(location)
-                    locationManager.removeUpdates(this)
-                }
-
-                override fun onStatusChanged(provider: String, status: Int, extras: Bundle) {}
-                override fun onProviderEnabled(provider: String) {}
-                override fun onProviderDisabled(provider: String) {}
+        if (requestCode == PERMISSION_REQUEST_CODE) {
+            var allGranted = true
+            grantResults.forEach {
+                if (it != PackageManager.PERMISSION_GRANTED) allGranted = false
             }
-
-            locationManager.requestSingleUpdate(
-                LocationManager.GPS_PROVIDER,
-                locationListener,
-                mainLooper
-            )
-
-            Toast.makeText(this, "Поиск GPS...", Toast.LENGTH_SHORT).show()
-
-        } catch (e: SecurityException) {
-            Toast.makeText(this, "Ошибка доступа", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun updateUI(location: Location) {
-        latText.text = "Широта: ${location.latitude}"
-        lonText.text = "Долгота: ${location.longitude}"
-        altText.text = "Высота: ${location.altitude} м"
-    }
-
-    private fun sendToServer(location: Location) {
-        executor.submit {
-            try {
-                val context = ZMQ.context(1)
-                val socket = context.socket(ZMQ.REQ)
-                socket.connect("tcp://$serverAddress:$serverPort")
-
-                val data = "${location.latitude} ${location.longitude} ${location.altitude}"
-                socket.send(data.toByteArray(), 0)
-                socket.recv(0)
-
-                socket.close()
-                context.term()
-
-                runOnUiThread {
-                    Toast.makeText(this@LocationTrackerActivity,
-                        "Данные отправлены", Toast.LENGTH_SHORT).show()
-                }
-
-            } catch (e: Exception) {
-                e.printStackTrace()
-                runOnUiThread {
-                    Toast.makeText(this@LocationTrackerActivity,
-                        "Ошибка: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+            if (allGranted) {
+                startService()
+            } else {
+                Toast.makeText(this, "Нужны разрешения", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    private fun startService() {
+        val intent = Intent(this, LocationTrackerService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        tvStatus.text = "Статус: Запуск..."
+    }
+
+    private fun stopService() {
+        val intent = Intent(this, LocationTrackerService::class.java)
+        stopService(intent)
+        tvStatus.text = "Статус: Остановлен"
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        executor.shutdownNow()
+        LocalBroadcastManager.getInstance(this).unregisterReceiver(receiver)
     }
 }
