@@ -5,7 +5,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
@@ -14,7 +13,11 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.telephony.*
+import android.os.Looper
+import android.telephony.TelephonyManager
+import android.telephony.CellInfoLte
+import android.telephony.CellInfoGsm
+import android.telephony.CellInfoWcdma
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
@@ -25,66 +28,52 @@ import java.util.*
 
 class LocationTrackerService : Service() {
 
-    private val TAG = "LocationTrackerService"
-    private val CHANNEL_ID = "location_channel"
-    private val NOTIFICATION_ID = 12345
-
-    private val serviceJob = Job()
-    private val serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
+    companion object {
+        private const val TAG = "LocationTracker"
+        private const val CHANNEL_ID = "location_channel"
+        private const val NOTIFICATION_ID = 12345
+        private const val SERVER_ADDRESS = "192.168.0.107"
+        private const val SERVER_PORT = 5555
+    }
 
     private lateinit var locationManager: LocationManager
     private lateinit var telephonyManager: TelephonyManager
     private var zmqSender: ZmqSender? = null
-
-    private val serverAddress = "172.30.207.236"
-    private val serverPort = 5555
-
     private var locationListener: LocationListener? = null
+    private val serviceScope = CoroutineScope(Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
-        Log.d(TAG, "Service created")
-
-        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-
+        Log.d(TAG, "Service CREATED")
+        locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
+        telephonyManager = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, createNotification())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.d(TAG, "Service started")
+        Log.d(TAG, "Service STARTED")
 
-        if (!checkPermissions()) {
-            sendMessageToActivity("NO_PERMISSIONS")
+        if (!hasPermissions()) {
+            sendMessage("NO_PERMISSIONS")
             stopSelf()
             return START_NOT_STICKY
         }
 
-        try {
-            zmqSender = ZmqSender(serverAddress, serverPort)
-            zmqSender?.start()
-        } catch (e: Exception) {
-            Log.e(TAG, "Error starting ZmqSender: ${e.message}")
-            sendMessageToActivity("ZMQ_ERROR")
-        }
-
+        zmqSender = ZmqSender(SERVER_ADDRESS, SERVER_PORT).apply { start() }
         startLocationUpdates()
-
         return START_STICKY
+    }
+
+    private fun hasPermissions(): Boolean {
+        return ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
+                ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Location Service Channel",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Channel for location tracking service"
-            }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
+            val channel = NotificationChannel(CHANNEL_ID, "Location Service", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
 
@@ -93,151 +82,193 @@ class LocationTrackerService : Service() {
             .setContentTitle("Location Tracker")
             .setContentText("Tracking location...")
             .setSmallIcon(android.R.drawable.ic_dialog_map)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }
 
-    private fun checkPermissions(): Boolean {
-        return ActivityCompat.checkSelfPermission(this,
-            Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED &&
-                ActivityCompat.checkSelfPermission(this,
-                    Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-    }
-
     private fun startLocationUpdates() {
-        try {
-            locationListener = object : LocationListener {
-                override fun onLocationChanged(location: Location) {
-                    handleLocationUpdate(location)
-                }
-                override fun onStatusChanged(provider: String, status: Int, extras: Bundle) {}
-                override fun onProviderEnabled(provider: String) {}
-                override fun onProviderDisabled(provider: String) {}
+        if (!hasLocationPermission()) {
+            sendMessage("NO_LOCATION_PERMISSION")
+            return
+        }
+
+        locationListener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                Log.d(TAG, "Location changed: ${location.latitude}, ${location.longitude}")
+                sendData(location)
             }
 
-            if (ActivityCompat.checkSelfPermission(this,
-                    Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+        }
+
+        try {
+            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
-                    5000,
-                    10f,
-                    locationListener!!
+                    3000,
+                    0f,
+                    locationListener!!,
+                    Looper.getMainLooper()
                 )
-                sendMessageToActivity("LOCATION_UPDATES_STARTED")
+
+                locationManager.requestLocationUpdates(
+                    LocationManager.NETWORK_PROVIDER,
+                    3000,
+                    0f,
+                    locationListener!!,
+                    Looper.getMainLooper()
+                )
             }
+
+            sendMessage("LOCATION_UPDATES_STARTED")
+            Log.d(TAG, "Location updates requested")
+            getLastKnownLocation()
+
         } catch (e: SecurityException) {
             Log.e(TAG, "Security error: ${e.message}")
-            sendMessageToActivity("SECURITY_ERROR")
+            sendMessage("SECURITY_ERROR")
         } catch (e: Exception) {
-            Log.e(TAG, "Error: ${e.message}")
-            sendMessageToActivity("LOCATION_ERROR")
+            Log.e(TAG, "Location error: ${e.message}")
+            sendMessage("LOCATION_ERROR")
         }
     }
 
-    private fun handleLocationUpdate(location: Location) {
+    private fun getLastKnownLocation() {
+        if (!hasLocationPermission()) return
+
+        try {
+            val lastKnown = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+
+            lastKnown?.let {
+                Log.d(TAG, "Last known location: ${it.latitude}, ${it.longitude}")
+                sendData(it)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error getting last known location: ${e.message}")
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        return ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun sendData(location: Location) {
         serviceScope.launch {
             try {
-                val cellInfo = getCellInfo()
-                val data = buildDataString(location, cellInfo)
+                val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                val cellInfo = getCellInfoForServer()
+                val data = "$time|${location.latitude}|${location.longitude}|${location.altitude}|${location.accuracy}|$cellInfo"
 
                 zmqSender?.sendData(data)
+                Log.d(TAG, "SENT to server: $data")
 
-                withContext(Dispatchers.Main) {
-                    sendLocationToActivity(location, cellInfo)
-                }
+                sendBroadcastToActivity(location, cellInfo)
             } catch (e: Exception) {
-                Log.e(TAG, "Error handling location: ${e.message}")
+                Log.e(TAG, "Send error: ${e.message}")
             }
         }
     }
 
-    private fun buildDataString(location: Location, cellInfo: String): String {
-        return try {
-            val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-            "$time|${location.latitude} ${location.longitude}|${location.accuracy}|${location.speed}|$cellInfo"
-        } catch (e: Exception) {
-            "error|invalid_data"
-        }
+    // Функция для расчета SINR по формуле
+    // SINR (dB) = RSRP (dBm) - RSSI (dBm) +  correction
+    private fun calculateSinr(rsrp: Int, rssi: Int): Int {
+        // Примерная формула: SINR = RSRP - RSSI + 25
+        // В реальности SINR обычно в диапазоне от -5 до +30 dB
+        var sinr = rsrp - rssi + 25
+        if (sinr < -5) sinr = -5
+        if (sinr > 35) sinr = 35
+        return sinr
     }
 
-    private fun getCellInfo(): String {
+    private fun getCellInfoForServer(): String {
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            return "no_cell"
+        }
+
         return try {
             val allCells = telephonyManager.allCellInfo
-            if (allCells.isNullOrEmpty()) return "no_cell"
+            val info = allCells?.firstOrNull() ?: return "no_cell"
 
-            val info = allCells.first()
             when (info) {
-                is CellInfoNr -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val id = info.cellIdentity as CellIdentityNr
-                        val sig = info.cellSignalStrength as CellSignalStrengthNr
-
-                        val rsrp = if (sig.ssRsrp == Int.MAX_VALUE) "0" else sig.ssRsrp.toString()
-                        val rsrq = if (sig.ssRsrq == Int.MAX_VALUE) "0" else sig.ssRsrq.toString()
-                        val sinr = if (sig.ssSinr == Int.MAX_VALUE) "0" else sig.ssSinr.toString()
-
-                        "nci=${id.nci}|pci=${id.pci}|nrarfcn=${id.nrarfcn}|tac=${id.tac}|ssRsrp=$rsrp|ssRsrq=$rsrq|ssSinr=$sinr"
-                    } else "no_5g"
-                }
                 is CellInfoLte -> {
-                    val id = info.cellIdentity as CellIdentityLte
-                    val sig = info.cellSignalStrength as CellSignalStrengthLte
-                    "LTE|mcc=${id.mcc}|mnc=${id.mnc}|earfcn=${id.earfcn}|pci=${id.pci}|tac=${id.tac}|rsrp=${sig.rsrp}|rsrq=${sig.rsrq}"
+                    val id = info.cellIdentity
+                    val signal = info.cellSignalStrength
+
+                    val mcc = id.mcc?.toString() ?: "0"
+                    val mnc = id.mnc?.toString() ?: "0"
+                    val cid = id.ci?.toString() ?: "0"
+                    val pci = id.pci?.toString() ?: "0"
+                    val rsrp = signal.rsrp?.toString() ?: "-140"
+                    val rsrq = signal.rsrq?.toString() ?: "-20"
+                    val rssi = signal.rssi?.toString() ?: "-120"
+
+                    // Получаем RSSI как Int для расчета SINR
+                    val rssiInt = signal.rssi ?: -120
+                    val rsrpInt = signal.rsrp ?: -140
+                    val sinr = calculateSinr(rsrpInt, rssiInt)
+
+                    "LTE|mcc=$mcc|mnc=$mnc|cid=$cid|pci=$pci|rsrp=$rsrp|rsrq=$rsrq|rssi=$rssi|sinr=$sinr"
                 }
                 is CellInfoGsm -> {
-                    val id = info.cellIdentity as CellIdentityGsm
-                    val sig = info.cellSignalStrength as CellSignalStrengthGsm
-                    "GSM|mcc=${id.mcc}|mnc=${id.mnc}|lac=${id.lac}|arfcn=${id.arfcn}|dbm=${sig.dbm}"
+                    val id = info.cellIdentity
+                    val signal = info.cellSignalStrength
+                    val mcc = id.mcc?.toString() ?: "0"
+                    val mnc = id.mnc?.toString() ?: "0"
+                    val cid = id.cid?.toString() ?: "0"
+                    val dbm = signal.dbm?.toString() ?: "-120"
+                    "GSM|mcc=$mcc|mnc=$mnc|cid=$cid|dbm=$dbm"
                 }
                 is CellInfoWcdma -> {
-                    val id = info.cellIdentity as CellIdentityWcdma
-                    val sig = info.cellSignalStrength as CellSignalStrengthWcdma
-                    "WCDMA|mcc=${id.mcc}|mnc=${id.mnc}|lac=${id.lac}|cid=${id.cid}|dbm=${sig.dbm}"
+                    val id = info.cellIdentity
+                    val signal = info.cellSignalStrength
+                    val mcc = id.mcc?.toString() ?: "0"
+                    val mnc = id.mnc?.toString() ?: "0"
+                    val cid = id.cid?.toString() ?: "0"
+                    val dbm = signal.dbm?.toString() ?: "-120"
+                    "WCDMA|mcc=$mcc|mnc=$mnc|cid=$cid|dbm=$dbm"
                 }
                 else -> "other"
             }
         } catch (e: Exception) {
+            Log.e(TAG, "Cell info error: ${e.message}")
             "error"
         }
     }
 
-    private fun sendLocationToActivity(location: Location, cellInfo: String) {
-        val intent = Intent("LOCATION_UPDATE").apply {
-            putExtra("latitude", location.latitude)
-            putExtra("longitude", location.longitude)
-            putExtra("altitude", location.altitude)
-            putExtra("accuracy", location.accuracy)
-            putExtra("speed", location.speed)
-            putExtra("cellInfo", cellInfo)
-        }
-        LocalBroadcastManager.getInstance(this).sendBroadcast(intent)
+    private fun sendBroadcastToActivity(location: Location, cellInfo: String) {
+        LocalBroadcastManager.getInstance(this).sendBroadcast(
+            Intent("LOCATION_UPDATE").apply {
+                putExtra("latitude", location.latitude)
+                putExtra("longitude", location.longitude)
+                putExtra("altitude", location.altitude)
+                putExtra("accuracy", location.accuracy)
+                putExtra("cellInfo", cellInfo)
+            }
+        )
     }
 
-    private fun sendMessageToActivity(msg: String) {
-        val intent = Intent("SERVICE_MESSAGE").apply {
-            putExtra("message", msg)
-        }
-        LocalBroadcastManager.getInstance(this).sendBroadcast(intent)
+    private fun sendMessage(msg: String) {
+        Log.d(TAG, "Message: $msg")
+        LocalBroadcastManager.getInstance(this).sendBroadcast(
+            Intent("SERVICE_MESSAGE").putExtra("message", msg)
+        )
     }
-
-    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         super.onDestroy()
-        serviceJob.cancel()
-
-        locationListener?.let {
-            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                locationManager.removeUpdates(it)
-            }
-        }
+        Log.d(TAG, "Service DESTROYED")
 
         try {
-            zmqSender?.stop()
+            locationListener?.let {
+                locationManager.removeUpdates(it)
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "Error stopping ZmqSender: ${e.message}")
+            Log.e(TAG, "Remove updates error: ${e.message}")
         }
 
-        Log.d(TAG, "Service destroyed")
+        zmqSender?.stop()
+        serviceScope.cancel()
     }
+
+    override fun onBind(intent: Intent?): IBinder? = null
 }

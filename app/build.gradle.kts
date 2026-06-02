@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "com.example.android"
-    compileSdk = 36
+    compileSdk = 34  // Понизил до стабильной версии
 
     defaultConfig {
         applicationId = "com.example.android"
         minSdk = 29
-        targetSdk = 36
+        targetSdk = 34  // Понизил до стабильной версии
         versionCode = 1
         versionName = "1.0"
     }
@@ -38,7 +38,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.11.0")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
-    implementation("org.zeromq:jeromq:0.5.3")
+    implementation("org.zeromq:jeromq:0.5.3")  // Оставил одну версию
     implementation("com.google.android.gms:play-services-location:21.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }
